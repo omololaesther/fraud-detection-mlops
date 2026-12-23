@@ -1,0 +1,65 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Data (do not commit large files — regenerate via scripts/)
+data/raw/*.csv
+data/raw/*.zip
+data/processed/*.csv
+data/processed/*.parquet
+data/simulation/*.csv
+data/simulation/*.parquet
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!data/simulation/.gitkeep
+
+# Model artefacts
+models/*.joblib
+models/*.pkl
+!models/.gitkeep
+!models/champion.joblib
+
+# MLflow
+mlruns/
+mlartifacts/
+mlflow.db
+_test_mlflow.db
+
+# Reports (keep structure, drop generated figures from VCS)
+reports/figures/*.png
+reports/drift/*.html
+reports/simulation/*.csv
+!reports/figures/.gitkeep
+!reports/drift/.gitkeep
+!reports/simulation/.gitkeep
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
+
+# Logs
+*.log
+logs/
+predictions.db
+
+# Pipeline working files
+drift_decision.json
+promotion_decision.json
+
+# University documents (not mine to publish)
+*Oral Project Report*.pdf
+PRESENTATION TOOL USER MANUAL.pdf
+
+# Kept on my computer only
+docs/LEARNING_GUIDE.md
+docs/REQUIREMENTS_COMPLIANCE.md
+scripts/build_presentation*.py
+slides/
+For Slide/

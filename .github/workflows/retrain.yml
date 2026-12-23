@@ -1,0 +1,129 @@
+name: MLOps Retrain Pipeline
+
+# Triggers:
+#   1. Monthly cron (1st of every month at 02:00 UTC) — monthly retraining
+#      required by Task 3.6.
+#   2. workflow_dispatch - manual trigger, optionally for a chosen month.
+#   3. repository_dispatch (event type "drift_alert") - fired by the drift
+#      monitor when PSI crosses the alert threshold.
+on:
+  schedule:
+    - cron: "0 2 1 * *"
+  workflow_dispatch:
+    inputs:
+      month:
+        description: "Simulated month to train on (1-12). Empty = current month."
+        required: false
+        default: ""
+  repository_dispatch:
+    types: [drift_alert]
+
+permissions:
+  contents: write  # needed to commit updated champion model file
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # ---- Steps 1-3: get the data, validate it, check the month for drift
+      - name: Acquire data, validate, check drift
+        env:
+          MONTH: ${{ inputs.month || github.event.client_payload.month }}
+        run: python scripts/check_month.py --month "$MONTH"
+
+      # ---- Step 4: train candidate on baseline + this month's data --------
+      - name: Train candidate model
+        env:
+          PYTHONPATH: src
+          MLFLOW_TRACKING_URI: sqlite:///./mlflow.db
+        run: |
+          python -m fraud_detection.train --model logreg --data-csv data/processed/training.csv --run-name ci-${{ github.run_number }}
+
+      # ---- Step 5: promotion gate ----------------------------------------
+      - name: Promotion gate
+        id: promote
+        env:
+          PYTHONPATH: src
+        run: |
+          python -m fraud_detection.promotion --out-json promotion_decision.json
+          cat promotion_decision.json
+
+      # ---- Step 6: deploy verification (spin API, hit /predict) ----------
+      - name: API smoke test on promoted model
+        env:
+          PYTHONPATH: src
+          FRAUD_API_KEY: ci-smoke-key
+        run: |
+          python - <<'PY'
+          import os, subprocess, sys, time, requests
+          os.environ["FRAUD_API_KEY"] = "ci-smoke-key"
+          # Start API in subprocess
+          proc = subprocess.Popen([sys.executable, "-m", "fraud_detection.api",
+                                   "--host", "127.0.0.1", "--port", "8000"])
+          try:
+              for _ in range(30):
+                  try:
+                      r = requests.get("http://127.0.0.1:8000/health", timeout=2)
+                      if r.status_code == 200:
+                          break
+                  except Exception:
+                      time.sleep(1)
+              r = requests.get("http://127.0.0.1:8000/health", timeout=5)
+              print("health:", r.json())
+              assert r.status_code == 200
+              sample = {f: 0.0 for f in (["Time"] + [f"V{i}" for i in range(1, 29)] + ["Amount"])}
+              r = requests.post("http://127.0.0.1:8000/predict",
+                                json={"applications": [sample]},
+                                headers={"X-API-Key": "ci-smoke-key"},
+                                timeout=5)
+              print("predict:", r.status_code, r.json())
+              assert r.status_code == 200
+          finally:
+              proc.terminate()
+              proc.wait(timeout=5)
+          PY
+
+      # ---- Step 7: commit the new champion if promoted -------------------
+      - name: Commit promoted model
+        if: success()
+        run: |
+          DECISION=$(python -c "import json; print(json.load(open('promotion_decision.json'))['promoted'])")
+          if [ "$DECISION" = "True" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add models/champion.joblib models/champion_meta.json
+            git commit -m "chore(mlops): promote model $(date -u +%Y-%m-%dT%H:%MZ) [skip ci]"
+            git push
+          else
+            echo "Model was not promoted; leaving champion unchanged."
+          fi
+
+      # ---- Step 8: upload artefacts for inspection -----------------------
+      - name: Upload artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrain-artefacts
+          path: |
+            models/candidate.joblib
+            models/candidate_meta.json
+            models/champion.joblib
+            models/champion_meta.json
+            promotion_decision.json
+            drift_decision.json
+            reports/
+          if-no-files-found: ignore
